@@ -26,6 +26,11 @@ export {
 } from './doubao-auth.ts'
 
 export {
+  browserLogin,
+} from './doubao-auth-browser.ts'
+export type { BrowserLoginOptions, BrowserLoginResult } from './doubao-auth-browser.ts'
+
+export {
   listAccounts,
   setActiveAccount,
   setAccountPool,

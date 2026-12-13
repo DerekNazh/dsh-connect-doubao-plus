@@ -4,9 +4,14 @@
 
 ## 它从哪来
 
-拆分自 [Chsw-CC/dsh-connect-doubao-plus](https://github.com/Chsw-CC/dsh-connect-doubao-plus) `v1.3.3`（commit `b112eb5`，MIT），它本身又是 [Wahwayhale/dsh-connect-doubao](https://github.com/Wahwayhale/dsh-connect-doubao) 的 fork。
+本仓是 [Chsw-CC/dsh-connect-doubao-plus](https://github.com/Chsw-CC/dsh-connect-doubao-plus) 的 fork（`v1.3.3`、commit `b112eb5`，MIT；它本身又 fork 自 [Wahwayhale/dsh-connect-doubao](https://github.com/Wahwayhale/dsh-connect-doubao)）。
 
-基线：`chore(baseline): 导入 ... v1.3.3` 那一次提交是**未改动的上游副本**，之后每一处改动都能对它 diff。上游原文留在 `README.upstream.md`。
+两个分支：
+
+- `main` —— **上游原样**，只做 `git pull upstream main` 跟进，不改。
+- `core` —— 我们的去宿主改造（默认分支）。相对上游的全部改动就是这一个提交，`git diff main..core` 一眼看完。
+
+上游原文 README 留在 `README.upstream.md`。
 
 ## 拆掉了什么
 
@@ -61,8 +66,16 @@ node scripts/e2e-chat.mjs
 
 ## 跟上游的关系
 
-- 上游更新：`git fetch upstream && git diff upstream/main`，只挑相关的提交合。
+```bash
+git fetch upstream
+git log --oneline core..upstream/main      # 上游新增了什么
+git checkout main && git merge --ff-only upstream/main
+git checkout core && git rebase main       # 把我们的一个提交挪到新基线上
+```
+
 - 我们的改动只该落在「去宿主化」与「调度策略」两类；协议层（签名、风控头、SSE 解析）尽量与上游一致，否则客户端一升级会同时踩两套坑。
+- 若哪天这些改动值得回提，从 `core` 开个分支向上游提 PR 即可——fork 关系已经在了，不需要另建仓。
+- 本仓的 GitHub Actions 已关闭（上游那套 CI 面向 dsh 插件，本仓判据在本地跑），工作流文件保持原样不动。
 - 已知差异：本仓库 live 模型清单比插件少几条（插件那份由宿主侧补第三方 `person-*`），需要时在调用方补。
 
 ## 许可

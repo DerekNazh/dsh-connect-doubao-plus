@@ -23,6 +23,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { hostname, homedir, tmpdir } from 'node:os'
 import { homeDir } from './doubao-profile.ts'
+import { identityForAccount, perAccountIdentityEnabled } from './doubao-identity.ts'
 import {
   pageEligible,
   planAttempts,
@@ -156,7 +157,31 @@ let cachedBrowserFingerprint: DoubaoBrowserFingerprint | null | undefined
 /** Warn at most once per process about a missing web identity. */
 let warnedMissingFingerprint = false
 
-function browserFingerprint(): DoubaoBrowserFingerprint | null {
+/**
+ * Identity for THIS request.
+ *
+ * Per-account first: in a pool, every account presents its own id set, because a
+ * shared `device_id`/`web_id` is what makes several accounts look like one
+ * install cycling logins. A derived identity only replaces the install-scoped
+ * ids, so the client-scoped half of the shape is merged back in; a captured
+ * identity is already the complete shape and is used verbatim.
+ *
+ * The legacy single file stays as the second source, and as the only source when
+ * `DSH_DOUBAO_IDENTITY_PER_ACCOUNT=0`.
+ */
+function browserFingerprint(credentials?: DoubaoCredentials): DoubaoBrowserFingerprint | null {
+  if (perAccountIdentityEnabled()) {
+    const identity = identityForAccount(credentials)
+    if (identity !== undefined) {
+      const query = identity.source === 'derived' ? { ...CLIENT_PARAMS, ...identity.query } : identity.query
+      return {
+        ...(identity.userAgent === undefined ? {} : { userAgent: identity.userAgent }),
+        ...(identity.referer === undefined ? {} : { referer: identity.referer }),
+        ...(identity.secChUa === undefined ? {} : { secChUa: identity.secChUa }),
+        query,
+      }
+    }
+  }
   if (cachedBrowserFingerprint !== undefined) return cachedBrowserFingerprint
   try {
     const path = join(homeDir(), '.dsh', 'doubao-browser-fingerprint.json')
@@ -168,8 +193,13 @@ function browserFingerprint(): DoubaoBrowserFingerprint | null {
   return cachedBrowserFingerprint
 }
 
-function clientParam(name: keyof typeof CLIENT_PARAMS): string {
-  return browserFingerprint()?.query?.[name] ?? CLIENT_PARAMS[name]
+/**
+ * `credentials` is optional only because a couple of body builders predate the
+ * pool. Everything that sends a request passes it: query, headers and body must
+ * carry the SAME identity, or the mismatch moves inside one request.
+ */
+function clientParam(name: keyof typeof CLIENT_PARAMS, credentials?: DoubaoCredentials): string {
+  return browserFingerprint(credentials)?.query?.[name] ?? CLIENT_PARAMS[name]
 }
 
 /** The default Doubao assistant; content routing means the model is chosen server-side. */
@@ -179,7 +209,7 @@ export const DEFAULT_BOT_ID = '7338286299411103781'
 export function buildHeaders(
   credentials: DoubaoCredentials,
   extra: Record<string, string> = {},
-  fingerprint: DoubaoBrowserFingerprint | null = browserFingerprint(),
+  fingerprint: DoubaoBrowserFingerprint | null = browserFingerprint(credentials),
 ): Record<string, string> {
   return {
     'User-Agent': fingerprint?.userAgent ?? (
@@ -205,10 +235,19 @@ export function buildHeaders(
   }
 }
 
+/**
+ * Query string for one request.
+ *
+ * `credentials` is REQUIRED: the query carries the install identity
+ * (`device_id` / `web_id` / `fp`), and in a pool that identity is per account.
+ * Omitting the argument silently fell back to one shared set, which is exactly
+ * the bug this signature prevents.
+ */
 export function buildQueryUrl(
   endpoint: string,
+  credentials: DoubaoCredentials,
   msToken?: string,
-  fingerprint: DoubaoBrowserFingerprint | null = browserFingerprint(),
+  fingerprint: DoubaoBrowserFingerprint | null = browserFingerprint(credentials),
 ): string {
   // A browser profile supplies the complete non-secret query shape. Do not merge
   // desktop-only fields into it: aid/web_id/fp/platform must stay one identity.
@@ -352,6 +391,15 @@ export class DoubaoUpstreamError extends Error {
 /** Per-request knobs. Every field is optional and every default reproduces the
  *  desktop app's own behaviour, so an un-parameterised call is unchanged. */
 export interface ChatRequestOptions {
+  /**
+   * The account this turn is being sent as.
+   *
+   * Set by `streamChat` from the session it selected; ordinary callers leave it
+   * undefined and the single credentialed account is loaded as before. It is part
+   * of the request because the install identity (`device_id` / `web_id`) is
+   * per-account in a pool: query, headers and body must resolve to ONE account.
+   */
+  credentials?: DoubaoCredentials
   /** Continue an existing conversation instead of opening a new one. */
   conversationId?: string
   /**
@@ -517,6 +565,13 @@ export function buildGeneralTaskParam(
   workspace: string,
   prompt?: string,
   project?: ProjectBinding,
+  /**
+   * The account this turn belongs to. `local_device_id` / `local_app_id` are the
+   * install identity, so in a pool they must follow the account, not the shared
+   * constant — a derived `device_id` in the query with the constant one in the
+   * body is an inconsistency INSIDE one request.
+   */
+  credentials?: DoubaoCredentials,
 ): Record<string, unknown> {
   const userData = findDoubaoUserDataDir()
   const agentWorkspace = userData === undefined
@@ -561,8 +616,8 @@ export function buildGeneralTaskParam(
       runtime_type: TASK_RUNTIME_LOCAL_PC,
       device_name: hostname(),
       workspace,
-      local_device_id: clientParam('device_id'),
-      local_app_id: clientParam('aid'),
+      local_device_id: clientParam('device_id', credentials),
+      local_app_id: clientParam('aid', credentials),
       sandbox_auth_type: TASK_SANDBOX_AUTH_ALLOW_ALL,
     },
     agent_task_param_change: {
@@ -730,6 +785,7 @@ export function buildChatBody(prompt: string, options: ChatRequestOptions = {}) 
         taskWorkspaceOf(options),
         taskModelSelected ? prompt : undefined,
         project,
+        options.credentials,
       )
     : plainTaskParam
   const modelExtraParams: Record<string, string> = taskModelSelected
@@ -1499,7 +1555,7 @@ async function runToolLocalResponder(
   // Same identity as the task turn that produced these calls: the session is a
   // web session, and a second identity here would be the same mismatch again.
   const postToolJson = async (endpoint: string, payload: unknown): Promise<Record<string, any> | undefined> => {
-    const url = buildQueryUrl(endpoint, msToken)
+    const url = buildQueryUrl(endpoint, credentials, msToken)
     const headers = buildHeaders(credentials, {
       'content-type': 'application/json',
       accept: 'application/json, text/plain, */*',
@@ -1527,7 +1583,7 @@ async function runToolLocalResponder(
       if (seq === 0 || postStreamPolls >= 8) break
       postStreamPolls += 1
     }
-    const msgId = `${uniqueKey}:${clientParam('device_id')}:${clientParam('aid')}:message:${seq}`
+    const msgId = `${uniqueKey}:${clientParam('device_id', credentials)}:${clientParam('aid', credentials)}:message:${seq}`
     let ack: Record<string, any> | undefined
     try {
       ack = await postToolJson(TOOL_LOCAL_ACK_ENDPOINT, { msg_ids: [msgId] })
@@ -1574,7 +1630,7 @@ async function runToolLocalResponder(
           const outcome = await applyTaskBookkeeping(inputObj)
           try {
             const uploaded = await postToolJson(TOOL_LOCAL_UPLOAD_ENDPOINT, {
-              device_id: clientParam('device_id'),
+              device_id: clientParam('device_id', credentials),
               command_result: { id: cmdCall.id, code: outcome.ok ? 0 : 1, message: outcome.message },
               workspace_apply_response: {
                 request_id: inputObj.request_id,
@@ -1609,7 +1665,7 @@ async function runToolLocalResponder(
         unsupportedLocalTaskResult(inputObj, handoffReason)
         try {
           const uploaded = await postToolJson(TOOL_LOCAL_UPLOAD_ENDPOINT, {
-            device_id: clientParam('device_id'),
+            device_id: clientParam('device_id', credentials),
             command_result: { id: cmdCall.id, code: 1, message: handoffReason },
             workspace_apply_response: {
               request_id: inputObj.request_id,
@@ -1698,14 +1754,14 @@ async function streamOnce(
   // carries the same desktop-shaped fields (`doubao_pc_version`, `samantha_web=1`),
   // so the split bought no protocol safety — only a second, inconsistent
   // fingerprint for the same session.
-  const identity = browserFingerprint()
+  const identity = browserFingerprint(credentials)
   // Non-fatal, but never silent: a browser session presented with the desktop
   // identity is the mismatch that invites 710022004, and the fix is one command.
   if (!isTask && identity === null && !warnedMissingFingerprint) {
     warnedMissingFingerprint = true
     process.stderr.write('[identity] no web fingerprint; sending with the desktop identity — run: dsh-connect-doubao-doctor --fingerprint\n')
   }
-  const url = buildQueryUrl(CHAT_ENDPOINT, msToken, identity)
+  const url = buildQueryUrl(CHAT_ENDPOINT, credentials, msToken, identity)
   const headers = buildHeaders(credentials, {
     'content-type': 'application/json',
     accept: 'text/event-stream',
@@ -2447,7 +2503,7 @@ export async function stopGeneration(
   ids: { conversationId: string; questionId: string },
 ): Promise<void> {
   const msToken = credentials.pairs.get('msToken')
-  const url = buildQueryUrl(BREAK_STREAM_ENDPOINT, msToken)
+  const url = buildQueryUrl(BREAK_STREAM_ENDPOINT, credentials, msToken)
   const headers = buildHeaders(credentials, {
     'content-type': 'application/json; encoding=utf-8',
   })
@@ -2531,7 +2587,7 @@ async function postImCommand(
   uplinkBody: Record<string, unknown>,
   options: ProjectCallOptions = {},
 ): Promise<Record<string, unknown>> {
-  const url = buildQueryUrl(endpoint, credentials.pairs.get('msToken'))
+  const url = buildQueryUrl(endpoint, credentials, credentials.pairs.get('msToken'))
   const headers = buildHeaders(credentials, {
     'content-type': 'application/json; encoding=utf-8',
   })
@@ -3457,7 +3513,7 @@ export function describeDoubaoFailure(error: unknown): string {
 /** Quick reachability probe that does not consume any inference quota. */
 export async function probeAccount(credentials: DoubaoCredentials): Promise<{ ok: boolean; detail: string }> {
   if (!credentials.ok) return { ok: false, detail: credentials.reason ?? 'no credentials' }
-  const url = buildQueryUrl(ACCOUNT_ENDPOINT)
+  const url = buildQueryUrl(ACCOUNT_ENDPOINT, credentials)
   const headers = buildHeaders(credentials)
   delete headers['content-type']
   delete headers['last-event-id']
@@ -3491,7 +3547,7 @@ export async function fetchAccountIdentity(
   options: { signal?: AbortSignal | undefined } = {},
 ): Promise<DoubaoAccountIdentity> {
   if (!credentials.ok) return { userId: null, nickname: null }
-  const url = buildQueryUrl(ACCOUNT_ENDPOINT)
+  const url = buildQueryUrl(ACCOUNT_ENDPOINT, credentials)
   const headers = buildHeaders(credentials)
   delete headers['content-type']
   delete headers['last-event-id']

@@ -720,7 +720,7 @@ export async function refreshDiscovery(options: { force?: boolean; now?: number 
       const credentials = loadDoubaoCredentials()
       if (credentials.ok) {
         const response = await fetch(
-          buildQueryUrl(ACTION_BAR_BRIEF_LIST_ENDPOINT, credentials.pairs.get('msToken')),
+          buildQueryUrl(ACTION_BAR_BRIEF_LIST_ENDPOINT, credentials, credentials.pairs.get('msToken')),
           {
             method: 'POST',
             headers: buildHeaders(credentials, { 'content-type': 'application/json' }),

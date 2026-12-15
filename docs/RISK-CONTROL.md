@@ -76,3 +76,67 @@ npx dsh-connect-doubao-doctor --fingerprint
 | `DSH_DOUBAO_RISK_COOLDOWN_MS` | 3600000 | 命中风控后的本地熔断时长，`0` 关闭 |
 | `DSH_DOUBAO_MIN_INTERVAL_MS` | 8000 | 直连两次请求的最小间隔 |
 | `DSH_DOUBAO_RELAY_DEBUG` | 未设 | `1` 时把中继过程写进 `~/.dsh/doubao-relay-debug.log` |
+| `DSH_DOUBAO_IDENTITY_PER_ACCOUNT` | `1` | `0` 回到「所有号共用一套身份」的旧行为（回滚开关） |
+
+## 8. 每号独立身份存档（多号必做）
+
+### 8.1 为什么
+
+单号装一个身份文件就够。**多号共用一个身份文件是结构性错误**：`CLIENT_PARAMS` 里的
+`device_id` / `tea_uuid` / `web_id` / `fp` 是「一台机器」的 id，几个号都拿同一套去发请求，
+风控侧看到的就是「一台机器上轮流登录了好几个账号」，也就是多开特征。
+
+对照第三方多开器（`doubao-multi-open` 用 Electron `persist:<id>` 分区）：
+它们给每个号一个独立浏览器分区，Cookie 与存储天然隔离。我们这边没有浏览器，只能在
+**请求身份这一层**做等价的事——一个号一套 id，且**跨重启稳定**。
+
+### 8.2 契约
+
+文件：`~/.dsh/doubao-identities.json`（`0600`，原子写：先写 `.tmp` 再 `rename`）
+
+```jsonc
+{
+  "version": 1,
+  "identities": {
+    "<accountKey>": {
+      "source": "captured" | "derived",
+      "createdAt": "2026-12-15T10:00:00.000Z",
+      "userAgent": "…",       // 仅 captured
+      "referer": "…",         // 仅 captured
+      "secChUa": "…",         // 仅 captured
+      "query": { "aid": "582478", "device_id": "…", "web_id": "…", "fp": "…" } // 仅 captured
+    }
+  }
+}
+```
+
+`accountKey` 复用 `doubao-upstream` 已有的账号键：
+`sha256(sessionid ?? cookie header).slice(0, 16)`。**只存哈希，不存 Cookie**——与
+`doubao-risk-circuit.json` 的按号键同一口径，两个文件里的同一个号能对上。
+
+### 8.3 解析顺序（一次请求只认一套身份）
+
+1. `identities[accountKey]` 命中 → 用它（`captured` 或 `derived`）
+2. 未命中，且存在旧版 `~/.dsh/doubao-browser-fingerprint.json` → 用它（单号装机的既有行为不变）
+3. 都未命中 → **按 `accountKey` 派生**一套 id 并落盘（`source: "derived"`）
+
+派生规则：只改随机种子，**格式与真实值同形**，保证跨重启不变。
+
+- `device_id` = 16 位数字，`tea_uuid` = `device_id`
+- `fp` = `verify_<device_id>`
+- `web_id` = 19 位数字
+- 其余字段（`aid` / `pc_version` / `chromium_version` / 平台类）继续取 `CLIENT_PARAMS`
+
+一致性要求：同一次请求里 **query 与 body 必须来自同一个身份**——
+`local_device_id` / `device_id`（任务桥与工作区回包）跟 query 走同一套，不允许 query 用派生值、
+body 用常量值。
+
+### 8.4 边界与失效
+
+- 派生身份**不等于**真浏览器身份。它有 TLS / HTTP2 指纹仍对不上的残留风险（见第 2 节排序），
+  只能消除「多号共用一套 id」这一条，不能替代 `--fingerprint` 抓的真值。
+- 换号后 `accountKey` 变，身份自动跟着变；不需要清理。
+- 用户的 Cookie 变化（重新扫码）会换 `accountKey`，旧条目留在文件里不删；条目上限 50，
+  超出按 `createdAt` 丢最旧。
+- 文件损坏 / 不可写：记 `[identity]` 一行 stderr，退回第 2/3 步之外的最后兜底
+  （`CLIENT_PARAMS`），**不抛错**——身份问题不该让一次对话直接失败。

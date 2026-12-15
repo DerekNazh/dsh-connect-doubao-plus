@@ -346,7 +346,7 @@ async function requestQuota(
       ? AbortSignal.timeout(QUOTA_REQUEST_TIMEOUT_MS)
       : undefined
     const signal = combineSignals(options.signal, timeoutSignal)
-    const response = await fetch(buildQueryUrl(QUOTA_ENDPOINT, credentials.pairs.get('msToken')), {
+    const response = await fetch(buildQueryUrl(QUOTA_ENDPOINT, credentials, credentials.pairs.get('msToken')), {
       method: 'POST',
       headers: buildHeaders(credentials, { 'content-type': 'application/json' }),
       body: JSON.stringify({ product_line: 'membership' }),

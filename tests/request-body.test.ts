@@ -52,7 +52,7 @@ describe('browser QR-session fingerprint overrides', () => {
     expect(headers['User-Agent']).toBe(profile.userAgent)
     expect(headers.Referer).toBe(profile.referer)
     expect(headers['sec-ch-ua']).toBe(profile.secChUa)
-    const url = new URL(buildQueryUrl('https://www.doubao.com/chat/completion', undefined, profile))
+    const url = new URL(buildQueryUrl('https://www.doubao.com/chat/completion', { header: 'sessionid=test' } as any, undefined, profile))
     for (const [key, value] of Object.entries(profile.query)) {
       expect(url.searchParams.get(key)).toBe(value)
     }

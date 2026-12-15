@@ -42,13 +42,28 @@ export {
   autoSwitchEnabled,
   accountCandidates,
   loadAccountCredentials,
+  /**
+   * Wires the account pool into the credential loader (the one seam a host needs
+   * so `loadDoubaoCredentials()` resolves the SELECTED account instead of the
+   * single sealed session).
+   *
+   * Re-exported on purpose: a host was already importing it from this entry, and
+   * dropping it from the export list broke that host at IMPORT time — the module
+   * graph failed before a single request could be made. If it ever stops
+   * belonging here, delete the host's call in the same change.
+   */
+  installAccountProvider,
 } from './doubao-accounts.ts'
+
+/** Per-account request identity (docs/RISK-CONTROL.md §8). */
+export { accountKeyOf, identityForAccount, listAccountIdentities, derivedIdentityIds } from './doubao-identity.ts'
+export type { AccountIdentity } from './doubao-identity.ts'
 
 export { rotationFor } from './doubao-rotation.ts'
 
 export { fetchQuota, findWindow, millisUntilReset, peekQuota, remainingTotal } from './doubao-quota.ts'
 export type { DoubaoQuota } from './doubao-quota.ts'
 
-export { liveModels, peekModels } from './doubao-discovery.ts'
+export { liveModels, peekModels, refreshDiscovery } from './doubao-discovery.ts'
 export { DOUBAO_MODELS } from './doubao-catalog.ts'
 export { homeDir } from './doubao-profile.ts'

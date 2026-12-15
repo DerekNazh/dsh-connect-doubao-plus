@@ -82,6 +82,7 @@ import {
   preferAccount,
   rotationFor,
 } from './doubao-rotation.ts'
+import { probeCoolingAccounts } from './doubao-health.ts'
 import {
   DOUBAO_IMAGE_MODEL_ID,
   DOUBAO_MODELS,
@@ -680,6 +681,17 @@ async function pickTurnAccount(
   const choice = preferAccount(roster)
   if (choice === undefined) throw new Error('empty account roster')
   let picked = choice.account
+  // Every member benched: instead of reusing one blindly, ask each cooling
+  // account's passport endpoint whether its session is alive. Self-limiting
+  // (only cooling accounts, one probe per account per 5 min, no quota spent),
+  // so the ping-pong in the ledger gets replaced by evidence.
+  if (choice.allCooling) {
+    const outcomes = await probeCoolingAccounts(roster)
+    if (outcomes.some((entry) => entry.released)) {
+      const again = preferAccount(roster)
+      if (again !== undefined) picked = again.account
+    }
+  }
   // A pool of one cannot route around a cooling account, so it is used anyway.
   // Worth saying out loud: otherwise the next failure looks unexplained.
   if (choice.allCooling && process.env.DSH_DOUBAO_DEBUG_PLAN === '1') {

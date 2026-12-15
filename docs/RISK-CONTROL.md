@@ -140,3 +140,51 @@ body 用常量值。
   超出按 `createdAt` 丢最旧。
 - 文件损坏 / 不可写：记 `[identity]` 一行 stderr，退回第 2/3 步之外的最后兜底
   （`CLIENT_PARAMS`），**不抛错**——身份问题不该让一次对话直接失败。
+
+## 9. 借自两个开源多开项目：只借不幻觉
+
+两个仓库都不做规避，README 里明写「账号是否被风控由官方判定，任何工具都不做也不会做规避」。
+它们真正解决的是**把一个进程变成 N 个互不认识的客户端**，以及**不把死掉的会话当活的用**。
+这两条我们能借，第三条（出口 IP、TLS 指纹）它们没有，也借不到。
+
+### 9.1 逐项对照
+
+| 它们做的事 | `doubao-multi-open` | `doubao-multi-instance` | 我们 | 判据 |
+| --- | --- | --- | --- | --- |
+| 每号独立存储 | `persist:<id>` 分区，Cookie / localStorage / IndexedDB / cache 全隔离 | `--user-data-dir` 每号一份 | 已做（§8，身份存档按 `accountKey`） | 必须 |
+| 每号独立 UA | 否，写死 `Chrome/133.0.0.0` | 否 | 未做（UA 取 `CLIENT_PARAMS`） | 不做：写死同 UA 反而更像真人 |
+| 每号独立出口 IP | 否，0 处代理 | 否 | 未做 | 待定，需代理资源 |
+| 掉线检测 | 45 秒校验强凭证 Cookie，红了就标红 | 无 | 本轮新增 `doubao-health.ts` | 已做 |
+| 崩溃自愈 | 视图崩溃自动重建 | 无 | 已有：失败后换号 + 会话阀 | 已做 |
+| 隔离/不隔离清单 | 无（README 未列） | `docs/原理与限制.md` 逐项列明 | 本轮补在 9.2 | 已做 |
+
+### 9.2 共用状态清单（哪些该按号、哪些该共用）
+
+`multi-instance` 最值钱的一页不是它的脚本，是它诚实列出「以下东西不隔离，因为隔离了客户端就不完整」。
+我们照同样口径把自己盘一遍：
+
+| 状态 | 位置 | 现状 | 判定 |
+| --- | --- | --- | --- |
+| 身份 id（`device_id` / `web_id` / `fp`） | `doubao-identities.json` | 按号 | 必须按号（§8） |
+| Cookie / 凭证 | `doubao-accounts.json` | 按号 | 必须按号 |
+| 熔断与冷却 | 内存 `cooling` / `riskCircuit` | 按号键 | 必须按号 |
+| 会话绑定（conversation id） | `doubao-conversation-bindings.json` | 按「对话开头哈希」，跨号共用同名键 | 可共用：键是用户对话，不是账号 |
+| 额度窗口 | 内存 | 按号 | 必须按号 |
+| 生图缓存目录 | `imageCacheDir()` | **全局单目录** | 可共用：只存本地图片，不上行，不携带账号特征 |
+| 浏览器指纹缓存 | `cachedBrowserFingerprint` | 模块级单例 | 需按号（`--fingerprint` 抓多份时才会暴露） |
+| 活动台账 | `doubao-activity.json` | 全局，按 `accountId` 记行 | 可共用：观测用途，本来就要横着看 |
+
+**已知未按号的两项**：`cachedBrowserFingerprint`（只有一份指纹时无差别，抓多份就会串）与
+`imageCacheDir()`（本地缓存，无上行）。都不在本轮改，因为改了不减少任何一次风控命中。
+
+### 9.3 探活的判据（`src/doubao-health.ts`）
+
+- **只探冷却中的号**。健康的号不需要自证。
+- **每号每 5 分钟最多一次**（`PROBE_INTERVAL_MS`），一次最多探 2 个号（`PROBE_BATCH`）——
+  探活本身也是这个号发出去的请求，不是免费的。
+- **走 `probeAccount`（passport 端点）**，不消耗推理额度，猜错了也不花钱。
+- **成功才放行**：清冷却，回轮换；失败保持冷却，`[health]` 记一行。
+- **不动风控熔断**：会话活着不代表滑块撤了，这两件事混为一谈就会二次撞墙。
+- 关闭开关：`DSH_DOUBAO_HEALTH_PROBE=0`，退回「关 60 秒然后接着猜」。
+- 触发点：`pickTurnAccount` 里 `preferAccount` 报「全员冷却」时探一次，再重选；
+  不做常驻定时器，不新增空转进程。

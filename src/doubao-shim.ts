@@ -197,6 +197,9 @@ const KIND_STATUS: Readonly<Record<DoubaoErrorKind, number>> = {
   context_overflow: 400,
   rate_limited: 429,
   quota_exhausted: 429,
+  // 429 as well: this is throttling, and the host's own backoff reads 429
+  // correctly. 502 would have it retry into the same wall.
+  account_limited: 429,
   session_dead: 401,
   network: 502,
   upstream: 502,

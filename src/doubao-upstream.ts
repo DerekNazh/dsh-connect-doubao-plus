@@ -2987,13 +2987,20 @@ function collectTelemetry(payload: unknown, target: DoubaoUpstreamTelemetry): vo
       // English "rate limit" used to reach the user with no next step at all.
       // Sending them to the slider here is the opposite mistake: the server
       // never asked for one, so completing a challenge cannot help.
+      // Measured 2026-12-15 on a real two-account pool: BOTH accounts returned
+      // this code on the first turn of the day, with different identities and
+      // different `accountKey`s. So it is not one account's problem and telling
+      // the user to "换用其他账号" is advice that costs a request and buys
+      // nothing. It gets its own kind: back off this account for a minute, do
+      // NOT rotate, do NOT persist a switch.
       if (code === CODE_RATE_LIMITED) {
         throw new DoubaoUpstreamError(
           '豆包在这个账号上限制了本轮请求（710022004，服务端未给出滑块判定，属于上游限流）。'
           + '常见原因是额度接近用尽或请求过于频繁，去过滑块并不会改善。'
-          + '请稍等几分钟再试，或换用账号池里的其他账号。',
+          + '账号池里其他号实测同样被拦，换号没有用；请等几分钟再试。',
           code,
           false,
+          { kind: 'account_limited' },
         )
       }
       throw new DoubaoUpstreamError(`Doubao stream error ${code ?? '?'}: ${message}`, code, false)
@@ -3283,6 +3290,16 @@ export type DoubaoErrorKind =
    */
   | 'task_runtime_unavailable'
   /**
+   * A bare 710022004 with no slider verdict — upstream throttling of this
+   * account, not a challenge to solve.
+   *
+   * Its own class because the right response is neither "rotate" nor "ignore":
+   * measured on a two-account pool, both accounts hit it on their first turn of
+   * the day, so another account cannot serve the turn, while hammering the same
+   * one clearly can. Back off, say so, do not move the user's default account.
+   */
+  | 'account_limited'
+  /**
    * The prompt is larger than Doubao's own request-body ceiling.
    *
    * Measured 2026-11-22: the wall is on the UTF-8 BYTES of the message text,
@@ -3403,7 +3420,11 @@ export function classifyDoubaoFailure(error: DoubaoUpstreamError): DoubaoErrorKi
   // one thing that helps (clear the challenge in the Doubao client), where a
   // bare `upstream` reads as "豆包崩了" and invites a retry that cannot work.
   if (error.httpStatus === 403) return 'rate_limited'
-  if (error.httpStatus === 429) return 'quota_exhausted'
+  // A 429 from this endpoint is the session valve or a burst limit, not a spent
+  // monthly quota: the bare 710022004 above is what a nearly-spent quota returns.
+  // Mapping 429 to `quota_exhausted` (persist=true) is what made a rate-limited
+  // minute silently MOVE the user's default account, twice, in a two-account pool.
+  if (error.httpStatus === 429) return 'rate_limited'
   if (error.transport) return 'network'
   return 'upstream'
 }
@@ -3439,6 +3460,10 @@ export const DOUBAO_ERROR_HINTS: Readonly<Record<DoubaoErrorKind, string>> = {
     + '想彻底避开就用 --relay on 让对话请求走真实浏览器。',
   quota_exhausted:
     '豆包额度已用尽。请等待额度窗口重置，或在豆包客户端查看「订阅与额度管理」。',
+  account_limited:
+    '豆包把这个账号的本轮请求限流了（710022004，没有滑块判定）。'
+    + '2026-12-15 在双号池上实测：另一个号同样被拦，换号没有用；去滑块也没有用。'
+    + '等几分钟再来，或降低这一段时间的请求量。',
   session_dead:
     '豆包登录态失效。请在豆包客户端重新登录，然后重试。',
   network:

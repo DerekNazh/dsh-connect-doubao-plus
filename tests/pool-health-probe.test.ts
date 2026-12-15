@@ -41,7 +41,7 @@ afterEach(() => {
 
 describe('pool health probe', () => {
   it('probes a cooling account and releases it when the session answers', async () => {
-    markAccountUnhealthy('a', 'rate_limited')
+    markAccountUnhealthy('a', 'session_dead')
     expect(isAccountCooling('a')).toBe(true)
     const outcomes = await probeCoolingAccounts([candidate('a')], { probe: async () => ({ ok: true, detail: '200' }) })
     expect(outcomes).toHaveLength(1)
@@ -69,7 +69,7 @@ describe('pool health probe', () => {
   })
 
   it('probes each account at most once per interval', async () => {
-    markAccountUnhealthy('a', 'rate_limited')
+    markAccountUnhealthy('a', 'session_dead')
     let calls = 0
     const probe = async () => {
       calls += 1
@@ -85,9 +85,9 @@ describe('pool health probe', () => {
   })
 
   it('caps one pass at two accounts so a cold pool does not fan out', async () => {
-    markAccountUnhealthy('a', 'rate_limited')
-    markAccountUnhealthy('b', 'rate_limited')
-    markAccountUnhealthy('c', 'rate_limited')
+    markAccountUnhealthy('a', 'session_dead')
+    markAccountUnhealthy('b', 'session_dead')
+    markAccountUnhealthy('c', 'session_dead')
     const outcomes = await probeCoolingAccounts([candidate('a'), candidate('b'), candidate('c')], {
       probe: async () => ({ ok: false, detail: 'x' }),
     })
@@ -95,7 +95,7 @@ describe('pool health probe', () => {
   })
 
   it('survives a probe that throws', async () => {
-    markAccountUnhealthy('a', 'rate_limited')
+    markAccountUnhealthy('a', 'session_dead')
     const outcomes = await probeCoolingAccounts([candidate('a')], {
       probe: async () => {
         throw new Error('socket hang up')
@@ -109,8 +109,27 @@ describe('pool health probe', () => {
   it('honours the off switch', async () => {
     process.env.DSH_DOUBAO_HEALTH_PROBE = '0'
     expect(healthProbeEnabled()).toBe(false)
-    markAccountUnhealthy('a', 'rate_limited')
+    markAccountUnhealthy('a', 'session_dead')
     const outcomes = await probeCoolingAccounts([candidate('a')], { probe: async () => ({ ok: true, detail: '200' }) })
+    expect(outcomes).toHaveLength(0)
+    expect(isAccountCooling('a')).toBe(true)
+  })
+
+  /**
+   * The trap found on the real pool: both accounts answered the passport
+   * endpoint while BOTH were refusing chat with a bare 710022004. Releasing a
+   * throttled account on a successful probe would restore the hammering.
+   */
+  it('never releases a throttled account, even though its session is alive', async () => {
+    markAccountUnhealthy('a', 'account_limited')
+    let calls = 0
+    const outcomes = await probeCoolingAccounts([candidate('a')], {
+      probe: async () => {
+        calls += 1
+        return { ok: true, detail: '200' }
+      },
+    })
+    expect(calls).toBe(0)
     expect(outcomes).toHaveLength(0)
     expect(isAccountCooling('a')).toBe(true)
   })

@@ -28,7 +28,7 @@
  * still up, and pretending otherwise is how a challenge gets re-entered.
  */
 import type { DoubaoCredentials } from './doubao-auth.ts'
-import { clearAccountCooldown, isAccountCooling } from './doubao-rotation.ts'
+import { clearAccountCooldown, cooldownReason } from './doubao-rotation.ts'
 import { probeAccount } from './doubao-upstream.ts'
 
 /** A probe is itself traffic: this account gets one at most this often. */
@@ -36,6 +36,17 @@ export const PROBE_INTERVAL_MS = 5 * 60_000
 
 /** Accounts probed in one pass. Keeps a cold pool from fanning out a burst. */
 export const PROBE_BATCH = 2
+
+/**
+ * The only failures a passport check can settle.
+ *
+ * A live session refutes `session_dead` and nothing else. It does NOT refute
+ * `account_limited` (measured 2026-12-15: both accounts answered the passport
+ * endpoint while both were throttled on chat) and it does not refute
+ * `rate_limited`. Releasing those on a successful probe would restore exactly
+ * the hammering this module exists to stop.
+ */
+const PROBE_REFUTABLE: ReadonlySet<string> = new Set(['session_dead'])
 
 export interface ProbeCandidate {
   id: string
@@ -75,15 +86,21 @@ export async function probeCoolingAccounts(
     now?: number
     probe?: (credentials: DoubaoCredentials) => Promise<{ ok: boolean; detail: string }>
     isCooling?: (id: string) => boolean
+    reason?: (id: string) => string | undefined
   } = {},
 ): Promise<ProbeOutcome[]> {
   if (!healthProbeEnabled()) return []
   const now = options.now ?? Date.now()
   const probe = options.probe ?? ((credentials: DoubaoCredentials) => probeAccount(credentials))
-  const cooling = options.isCooling ?? isAccountCooling
+  const cooling = options.isCooling ?? ((id: string) => cooldownReason(id) !== undefined)
+  const reason = options.reason ?? ((id: string) => cooldownReason(id))
 
   const due = roster
     .filter((entry) => entry.credentials.ok && cooling(entry.id))
+    .filter((entry) => {
+      const why = reason(entry.id)
+      return why === undefined || PROBE_REFUTABLE.has(why)
+    })
     .filter((entry) => {
       const previous = lastProbeAt.get(entry.id)
       return previous === undefined || now - previous >= PROBE_INTERVAL_MS

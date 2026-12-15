@@ -156,9 +156,18 @@ describe('failure classification', () => {
     expect(isRetryableFailure(error)).toBe(false)
   })
 
-  it('treats a 429 as exhausted quota', () => {
+  /**
+   * CHANGED 2026-12-15. A 429 used to classify as `quota_exhausted`, whose
+   * rotation verdict is persist=true — so one throttled minute silently MOVED
+   * the user's default account, and with two accounts it moved it twice,
+   * ping-ponging the pool. Measured on the real gateway the same day: neither
+   * account was out of quota; both were being throttled. A spent quota shows up
+   * as a bare 710022004 instead (see `account_limited`).
+   */
+  it('treats a 429 as rate limiting, not as a spent quota', () => {
     const error = new DoubaoUpstreamError('slow down', undefined, false, { httpStatus: 429 })
-    expect(classifyDoubaoFailure(error)).toBe('quota_exhausted')
+    expect(classifyDoubaoFailure(error)).toBe('rate_limited')
+    expect(classifyDoubaoFailure(error)).not.toBe('quota_exhausted')
     expect(isRetryableFailure(error)).toBe(false)
   })
 

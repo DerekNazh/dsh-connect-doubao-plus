@@ -39,6 +39,16 @@ describe('rotationFor', () => {
     expect(rotationFor('rate_limited')).toEqual({ rotate: true, cooldown: true, persist: false })
   })
 
+  /**
+   * Bare 710022004 with no slider verdict. Measured 2026-12-15 on the real
+   * two-account pool: BOTH accounts returned it, so rotating spends a request
+   * and changes nothing — but retrying in place keeps hitting the same wall.
+   * Bench for the usual minute, stay on the same account.
+   */
+  it('benches but does not rotate a throttled account', () => {
+    expect(rotationFor('account_limited')).toEqual({ rotate: false, cooldown: true, persist: false })
+  })
+
   it.each([
     'network',
     'upstream',

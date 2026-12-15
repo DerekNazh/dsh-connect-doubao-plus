@@ -51,6 +51,12 @@ export function rotationFor(kind: DoubaoErrorKind): RotationVerdict {
     // Risk control on one account; the request itself was fine.
     case 'rate_limited':
       return { rotate: true, cooldown: true, persist: false }
+    // Bare 710022004 with no slider verdict: measured on a two-account pool, BOTH
+    // accounts returned it on the first turn of the day. Rotating therefore costs
+    // a request and changes nothing, while retrying in place keeps hitting the
+    // same wall. Bench the account for the usual minute and stay put.
+    case 'account_limited':
+      return { rotate: false, cooldown: true, persist: false }
     // Everything else fails the same way on every account: a dead socket, a 5xx,
     // a missing local runtime, a body over the byte wall, moderated wording, or a
     // project id belonging to someone else.
@@ -62,7 +68,7 @@ export function rotationFor(kind: DoubaoErrorKind): RotationVerdict {
 /** How long a failed account stays out of the rotation. */
 export const ACCOUNT_COOLDOWN_MS = 60_000
 
-const cooling = new Map<string, number>()
+const cooling = new Map<string, { until: number; kind: DoubaoErrorKind }>()
 
 /** Mark an account that just failed. A no-op for failures that say nothing about the account. */
 export function markAccountUnhealthy(
@@ -75,18 +81,29 @@ export function markAccountUnhealthy(
     const oldest = cooling.keys().next().value
     if (oldest !== undefined) cooling.delete(oldest)
   }
-  cooling.set(id, now + ACCOUNT_COOLDOWN_MS)
+  cooling.set(id, { until: now + ACCOUNT_COOLDOWN_MS, kind })
+}
+
+/**
+ * Why an account is cooling, or `undefined` when it is not.
+ *
+ * The reason matters because a live session does not prove a rate limit has
+ * lifted: an external health check may only be trusted to release the kinds it
+ * can actually refute (a dead login), never `account_limited` or `rate_limited`.
+ */
+export function cooldownReason(id: string, now: number = Date.now()): DoubaoErrorKind | undefined {
+  const entry = cooling.get(id)
+  if (entry === undefined) return undefined
+  if (now >= entry.until) {
+    cooling.delete(id)
+    return undefined
+  }
+  return entry.kind
 }
 
 /** Whether an account is still inside its cooldown window. */
 export function isAccountCooling(id: string, now: number = Date.now()): boolean {
-  const until = cooling.get(id)
-  if (until === undefined) return false
-  if (now >= until) {
-    cooling.delete(id)
-    return false
-  }
-  return true
+  return cooldownReason(id, now) !== undefined
 }
 
 /** Forget an account's cooldown — a successful turn is proof it works. */

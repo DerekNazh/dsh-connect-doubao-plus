@@ -431,12 +431,35 @@ export function accountCandidates(): AccountCandidate[] {
   const { registry } = read
   // Auto-switch off means the pool is a saved selection, not a failover list:
   // serving another account then would silently move the user without consent.
-  const order = registry.autoSwitch
+  const base = registry.autoSwitch
     ? [
         ...(registry.activeAccountId === null ? [] : [registry.activeAccountId]),
         ...registry.poolIds,
       ]
     : (registry.activeAccountId === null ? [] : [registry.activeAccountId])
+  // Dedupe BEFORE shuffling. The active account also appears in `poolIds`, so
+  // shuffling the raw list would put that duplicate in the first slot two times
+  // out of three. Order is the only signal a turn uses to choose, which makes
+  // this the difference between an even split and a fixed preference.
+  const order: string[] = []
+  const queued = new Set<string>()
+  for (const id of base) {
+    if (queued.has(id)) continue
+    queued.add(id)
+    order.push(id)
+  }
+  if (registry.autoSwitch) {
+    // Fisher-Yates: every turn starts from a fresh random point, so two opted-in
+    // accounts share the load instead of one serving until it fails. A
+    // conversation already running somewhere is pinned back to that account by
+    // the shim's routing affinity, which is what keeps its delta path usable.
+    for (let k = order.length - 1; k > 0; k -= 1) {
+      const j = Math.floor(Math.random() * (k + 1))
+      const held = order[k] as string
+      order[k] = order[j] as string
+      order[j] = held
+    }
+  }
   const seen = new Set<string>()
   const ordered: StoredAccount[] = []
   for (const id of order) {

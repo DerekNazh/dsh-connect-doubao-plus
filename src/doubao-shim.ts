@@ -1900,8 +1900,30 @@ function createTurnStopper(): {
         return
       }
       const parsed = body.value
-      const accountSwitching = autoSwitchEnabled() && roster.length > 1
-      const { picked, quota } = await pickTurnAccount(roster, accountSwitching)
+      // ---- routing affinity -------------------------------------------
+      //
+      // The opening-message key is resolved BEFORE the pick (continuity uses it
+      // again below) so a conversation that already ran on an account starts on
+      // that account again. That is what keeps the delta path usable: a thread
+      // id is account-bound, so landing elsewhere would re-upload the entire
+      // transcript. Affinity stays a preference — the quota and cooldown checks
+      // inside `pickTurnAccount` still move the turn off a spent account.
+      const sessionKey = sessionKeyOf(parsed.messages)
+      const known = sessions.get(sessionKey, Date.now(), parsed.messages)
+      const stickyId = known?.accountId
+      let turnRoster = roster
+      if (stickyId !== undefined && roster.length > 1) {
+        const stickyAt = roster.findIndex((entry) => entry.id === stickyId)
+        const sticky = stickyAt > 0 ? roster[stickyAt] : undefined
+        if (sticky !== undefined) {
+          turnRoster = [sticky, ...roster.slice(0, stickyAt), ...roster.slice(stickyAt + 1)]
+        }
+        if (process.env.DSH_DOUBAO_DEBUG_PLAN === '1') {
+          process.stderr.write(`[sticky] ${stickyAt > 0 ? 'hoisted' : stickyAt === 0 ? 'kept' : 'missing'} ${stickyId}\n`)
+        }
+      }
+      const accountSwitching = autoSwitchEnabled() && turnRoster.length > 1
+      const { picked, quota } = await pickTurnAccount(turnRoster, accountSwitching)
       if (res.destroyed) return
       const credentials = picked.credentials
 
@@ -1928,8 +1950,8 @@ function createTurnStopper(): {
       // this turn adds. A continuation sends only that delta plus the id the
       // server issued last time; anything uncertain starts a new conversation,
       // which is the previous behaviour and never worse.
-      const sessionKey = sessionKeyOf(parsed.messages)
-      const known = sessions.get(sessionKey, Date.now(), parsed.messages)
+      // (`sessionKey` and `known` are resolved above, before the account pick,
+      // because routing affinity needs them there.)
       // ---- circuit valve ------------------------------------------------
       const cooldown = sessionKey !== undefined ? recentFailures.get(sessionKey) : undefined
       if (cooldown !== undefined && cooldown.count >= CIRCUIT_FAILURES && Date.now() < cooldown.until) {
@@ -2057,7 +2079,7 @@ function createTurnStopper(): {
       const remember = (conversationId: string | undefined): void => {
         if (sessionKey !== undefined) recentFailures.delete(sessionKey)
         if (!imageModel && conversationId !== undefined) {
-          sessions.remember(sessionKey, conversationId, (parsed.messages?.length ?? 0) + 1, Date.now(), parsed.messages)
+          sessions.remember(sessionKey, conversationId, (parsed.messages?.length ?? 0) + 1, Date.now(), parsed.messages, picked.id)
         }
       }
       // Diagnosis without a debugger: which path this turn took, how much text
